@@ -1939,6 +1939,16 @@ int runTests( int number )
 					wr_makeString( context, &val, testString, 11 );
 
 					assert( val.isString() );
+
+					struct
+					{
+						char text[4];
+						unsigned char guard;
+					} boundedString;
+					boundedString.guard = 0xA5;
+					val.asString( boundedString.text, sizeof(boundedString.text) );
+					assert( strcmp(boundedString.text, "tes") == 0 );
+					assert( boundedString.guard == 0xA5 );
 					
 					wr_callFunction( context, "stringCheck", &val, 1 );
 					wr_callFunction( context, "stringCheck", &val, 1 );

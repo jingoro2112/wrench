@@ -265,7 +265,29 @@ void wr_valueToEx( const WRValue* ex, WRValue* value )
 	{
 		uint32_t s = DECODE_ARRAY_ELEMENT_FROM_P2(ex->p2);
 
-		if ( IS_ARRAY(ex->xtype) )
+		if ( IS_CONTAINER_MEMBER(ex->xtype) && IS_ARRAY(ex->r->xtype) )
+		{
+			WRGCObject* va = ex->r->va;
+			if ( s >= va->m_size )
+			{
+				if ( !wr_growValueArray(va, s) )
+				{
+					return;
+				}
+				va->m_creatorContext->allocatedMemoryHint += s * ((va->m_type == SV_CHAR) ? 1 : sizeof(WRValue));
+			}
+
+			if ( va->m_type == SV_CHAR )
+			{
+				va->m_Cdata[s] = value->ui;
+			}
+			else
+			{
+				WRValue* V = va->m_Vdata + s;
+				wr_assign[(V->type<<2)+value->type](V, value);
+			}
+		}
+		else if ( IS_ARRAY(ex->xtype) )
 		{
 			if ( s >= ex->va->m_size )
 			{

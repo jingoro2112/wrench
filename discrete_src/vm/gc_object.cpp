@@ -27,7 +27,8 @@ SOFTWARE.
 //------------------------------------------------------------------------------
 int WRGCObject::init( const unsigned int size, const WRGCObjectType type, bool clear )
 {
-	int ret = (m_size = size);
+	int ret = size;
+	m_size = ((int)type >= SV_VALUE) ? size : 0;
 
 	if ( (m_type = type) == SV_VALUE )
 	{
@@ -81,7 +82,7 @@ int WRGCObject::init( const unsigned int size, const WRGCObjectType type, bool c
 WRValue* WRGCObject::getAsRawValueHashTable( const uint32_t hash, int* index )
 {
 #ifdef WRENCH_COMPACT
-	int i = getIndexOfHit( hash, false );
+	int i = getIndexOfHit( hash, true );
 #else
 	int i = hash % m_mod;
 	if ( m_hashTable[i] != hash )
@@ -106,33 +107,26 @@ WRValue* WRGCObject::getAsRawValueHashTable( const uint32_t hash, int* index )
 //------------------------------------------------------------------------------
 WRValue* WRGCObject::exists( const uint32_t hash, bool removeIfPresent )
 {
-	uint32_t index = hash % m_mod;
-
-	if ( m_hashTable[index] != hash )
+	uint32_t index = getIndexOfHit( hash, false );
+	if ( index == WRENCH_NULL_HASH )
 	{
-		int tries = 3;
-		do
-		{
-			index = (index + 1) % m_mod;
-			if ( m_hashTable[index] == hash )
-			{
-				goto foundExists;
-			}
-
-		} while( tries-- );
-
 		return 0;
 	}
 
-foundExists:
+	WRValue* found = m_Vdata + ((m_type == SV_HASH_TABLE) ? (index << 1) : index);
 
 	if ( removeIfPresent )
 	{
 		--m_size;
 		m_hashTable[index] = WRENCH_NULL_HASH;
+		found->init();
+		if ( m_type == SV_HASH_TABLE )
+		{
+			(found + 1)->init();
+		}
 	}
 
-	return m_Vdata + ((m_type == SV_HASH_TABLE) ? (index << 1) : index);
+	return found;
 }
 
 //------------------------------------------------------------------------------
@@ -147,7 +141,12 @@ void* WRGCObject::get( const uint32_t l, int* index )
 	}
 	else if ( m_type == SV_HASH_TABLE )
 	{
-		s = getIndexOfHit(l, false) << 1;
+		uint32_t entry = getIndexOfHit(l, true);
+		if ( entry == WRENCH_NULL_HASH )
+		{
+			return 0;
+		}
+		s = entry << 1;
 		ret = m_Vdata + s;
 	}
 	else if ( m_type == SV_VOID_HASH_TABLE )
@@ -164,19 +163,44 @@ void* WRGCObject::get( const uint32_t l, int* index )
 uint32_t WRGCObject::getIndexOfHit( const uint32_t hash, const bool inserting )
 {
 	uint32_t index = hash % m_mod;
+	if ( m_mod == c_primeTable[c_primeTableCount - 1] )
+	{
+		uint32_t firstEmpty = WRENCH_NULL_HASH;
+		for( uint32_t probes=0; probes<m_mod; ++probes )
+		{
+			if ( m_hashTable[index] == hash )
+			{
+				return index;
+			}
+			if ( firstEmpty == WRENCH_NULL_HASH && m_hashTable[index] == WRENCH_NULL_HASH )
+			{
+				firstEmpty = index;
+			}
+			index = (index + 1) % m_mod;
+		}
+
+		if ( inserting && firstEmpty != WRENCH_NULL_HASH )
+		{
+			++m_size;
+			m_hashTable[firstEmpty] = hash;
+			return firstEmpty;
+		}
+
+		return WRENCH_NULL_HASH;
+	}
+
 	if ( m_hashTable[index] == hash )
 	{
 		return index; // immediate hits should be cheap
 	}
 
+	uint32_t firstEmpty = WRENCH_NULL_HASH;
 	int tries = 3;
 	do
 	{
-		if ( inserting && m_hashTable[index] == WRENCH_NULL_HASH )
+		if ( firstEmpty == WRENCH_NULL_HASH && m_hashTable[index] == WRENCH_NULL_HASH )
 		{
-			++m_size;
-			m_hashTable[index] = hash;
-			return index;
+			firstEmpty = index;
 		}
 
 		index = (index + 1) % m_mod;
@@ -188,7 +212,14 @@ uint32_t WRGCObject::getIndexOfHit( const uint32_t hash, const bool inserting )
 
 	} while( tries-- );
 
-	return inserting ? growHash(hash) : getIndexOfHit( hash, true );
+	if ( inserting && firstEmpty != WRENCH_NULL_HASH )
+	{
+		++m_size;
+		m_hashTable[firstEmpty] = hash;
+		return firstEmpty;
+	}
+
+	return inserting ? growHash(hash) : WRENCH_NULL_HASH;
 }
 
 //------------------------------------------------------------------------------
@@ -199,7 +230,15 @@ uint32_t WRGCObject::growHash( const uint32_t hash, const uint16_t sizeHint, int
 
 	uint16_t start = (sizeHint > m_mod) ? sizeHint : m_mod;
 	int t = 0;
-	for( ; c_primeTable[t] <= start ; ++t );
+	for( ; t<c_primeTableCount && c_primeTable[t] <= start; ++t );
+	if ( t == c_primeTableCount )
+	{
+		t = c_primeTableCount - 1;
+		if ( m_mod == c_primeTable[t] )
+		{
+			return getIndexOfHit( hash, true );
+		}
+	}
 
 	for(;;)
 	{
@@ -247,7 +286,12 @@ tryAgain:
 
 		for( unsigned int h=0; h<m_mod; ++h )
 		{
-			int tries = 3;
+			if ( m_hashTable[h] == WRENCH_NULL_HASH )
+			{
+				continue;
+			}
+
+			int tries = (newMod == c_primeTable[c_primeTableCount - 1]) ? newMod : 3;
 			int newEntry = m_hashTable[h] % newMod;
 			for(;;)
 			{
@@ -264,8 +308,10 @@ tryAgain:
 				{
 					g_free( base );
 					++t;
-
-					assert( (unsigned int)newMod != 49157 );
+					if ( t == c_primeTableCount )
+					{
+						return WRENCH_NULL_HASH;
+					}
 
 					goto tryAgain;
 				}
@@ -323,6 +369,10 @@ tryAgain:
 		}
 
 		m_Vdata = newValues;
+		if ( hash != WRENCH_NULL_HASH )
+		{
+			++m_size;
+		}
 
 		return getIndexOfHit( hash, true );
 	}

@@ -58,8 +58,11 @@ const uint16_t c_primeTable[] =
 	6151,
 	12289,
 	24593,
-	49157
+	49157,
+	0
 };
+
+const int c_primeTableCount = (sizeof(c_primeTable) / sizeof(c_primeTable[0])) - 1;
 /*
 98317,
 196613, // use java
@@ -274,15 +277,17 @@ template <class T> class WRHashTable
 public:
 	WRHashTable( unsigned int sizeHint =0 )
 	{
-		for( uint16_t i=0; c_primeTable[i]; ++i )
+		m_list = 0;
+		m_mod = (int)c_primeTable[c_primeTableCount - 1];
+		for( int i=0; i<c_primeTableCount; ++i )
 		{
 			if ( sizeHint < c_primeTable[i] )
 			{
 				m_mod = (int)c_primeTable[i];
-				m_list = newArray( m_mod );
 				break;
 			}
 		}
+		m_list = newArray( m_mod );
 	}
 	~WRHashTable() { deleteArray( m_list, m_mod ); }
 
@@ -368,7 +373,7 @@ public:
 		unsigned int newMod = m_mod;
 		for(;;)
 		{
-			for( int t=0; c_primeTable[t]; ++t )
+			for( int t=0; t<c_primeTableCount; ++t )
 			{
 				if ( c_primeTable[t] == newMod )
 				{
@@ -10270,7 +10275,8 @@ SOFTWARE.
 //------------------------------------------------------------------------------
 int WRGCObject::init( const unsigned int size, const WRGCObjectType type, bool clear )
 {
-	int ret = (m_size = size);
+	int ret = size;
+	m_size = ((int)type >= SV_VALUE) ? size : 0;
 
 	if ( (m_type = type) == SV_VALUE )
 	{
@@ -10324,7 +10330,7 @@ int WRGCObject::init( const unsigned int size, const WRGCObjectType type, bool c
 WRValue* WRGCObject::getAsRawValueHashTable( const uint32_t hash, int* index )
 {
 #ifdef WRENCH_COMPACT
-	int i = getIndexOfHit( hash, false );
+	int i = getIndexOfHit( hash, true );
 #else
 	int i = hash % m_mod;
 	if ( m_hashTable[i] != hash )
@@ -10349,33 +10355,26 @@ WRValue* WRGCObject::getAsRawValueHashTable( const uint32_t hash, int* index )
 //------------------------------------------------------------------------------
 WRValue* WRGCObject::exists( const uint32_t hash, bool removeIfPresent )
 {
-	uint32_t index = hash % m_mod;
-
-	if ( m_hashTable[index] != hash )
+	uint32_t index = getIndexOfHit( hash, false );
+	if ( index == WRENCH_NULL_HASH )
 	{
-		int tries = 3;
-		do
-		{
-			index = (index + 1) % m_mod;
-			if ( m_hashTable[index] == hash )
-			{
-				goto foundExists;
-			}
-
-		} while( tries-- );
-
 		return 0;
 	}
 
-foundExists:
+	WRValue* found = m_Vdata + ((m_type == SV_HASH_TABLE) ? (index << 1) : index);
 
 	if ( removeIfPresent )
 	{
 		--m_size;
 		m_hashTable[index] = WRENCH_NULL_HASH;
+		found->init();
+		if ( m_type == SV_HASH_TABLE )
+		{
+			(found + 1)->init();
+		}
 	}
 
-	return m_Vdata + ((m_type == SV_HASH_TABLE) ? (index << 1) : index);
+	return found;
 }
 
 //------------------------------------------------------------------------------
@@ -10390,7 +10389,12 @@ void* WRGCObject::get( const uint32_t l, int* index )
 	}
 	else if ( m_type == SV_HASH_TABLE )
 	{
-		s = getIndexOfHit(l, false) << 1;
+		uint32_t entry = getIndexOfHit(l, true);
+		if ( entry == WRENCH_NULL_HASH )
+		{
+			return 0;
+		}
+		s = entry << 1;
 		ret = m_Vdata + s;
 	}
 	else if ( m_type == SV_VOID_HASH_TABLE )
@@ -10407,19 +10411,44 @@ void* WRGCObject::get( const uint32_t l, int* index )
 uint32_t WRGCObject::getIndexOfHit( const uint32_t hash, const bool inserting )
 {
 	uint32_t index = hash % m_mod;
+	if ( m_mod == c_primeTable[c_primeTableCount - 1] )
+	{
+		uint32_t firstEmpty = WRENCH_NULL_HASH;
+		for( uint32_t probes=0; probes<m_mod; ++probes )
+		{
+			if ( m_hashTable[index] == hash )
+			{
+				return index;
+			}
+			if ( firstEmpty == WRENCH_NULL_HASH && m_hashTable[index] == WRENCH_NULL_HASH )
+			{
+				firstEmpty = index;
+			}
+			index = (index + 1) % m_mod;
+		}
+
+		if ( inserting && firstEmpty != WRENCH_NULL_HASH )
+		{
+			++m_size;
+			m_hashTable[firstEmpty] = hash;
+			return firstEmpty;
+		}
+
+		return WRENCH_NULL_HASH;
+	}
+
 	if ( m_hashTable[index] == hash )
 	{
 		return index; // immediate hits should be cheap
 	}
 
+	uint32_t firstEmpty = WRENCH_NULL_HASH;
 	int tries = 3;
 	do
 	{
-		if ( inserting && m_hashTable[index] == WRENCH_NULL_HASH )
+		if ( firstEmpty == WRENCH_NULL_HASH && m_hashTable[index] == WRENCH_NULL_HASH )
 		{
-			++m_size;
-			m_hashTable[index] = hash;
-			return index;
+			firstEmpty = index;
 		}
 
 		index = (index + 1) % m_mod;
@@ -10431,7 +10460,14 @@ uint32_t WRGCObject::getIndexOfHit( const uint32_t hash, const bool inserting )
 
 	} while( tries-- );
 
-	return inserting ? growHash(hash) : getIndexOfHit( hash, true );
+	if ( inserting && firstEmpty != WRENCH_NULL_HASH )
+	{
+		++m_size;
+		m_hashTable[firstEmpty] = hash;
+		return firstEmpty;
+	}
+
+	return inserting ? growHash(hash) : WRENCH_NULL_HASH;
 }
 
 //------------------------------------------------------------------------------
@@ -10442,7 +10478,15 @@ uint32_t WRGCObject::growHash( const uint32_t hash, const uint16_t sizeHint, int
 
 	uint16_t start = (sizeHint > m_mod) ? sizeHint : m_mod;
 	int t = 0;
-	for( ; c_primeTable[t] <= start ; ++t );
+	for( ; t<c_primeTableCount && c_primeTable[t] <= start; ++t );
+	if ( t == c_primeTableCount )
+	{
+		t = c_primeTableCount - 1;
+		if ( m_mod == c_primeTable[t] )
+		{
+			return getIndexOfHit( hash, true );
+		}
+	}
 
 	for(;;)
 	{
@@ -10490,7 +10534,12 @@ tryAgain:
 
 		for( unsigned int h=0; h<m_mod; ++h )
 		{
-			int tries = 3;
+			if ( m_hashTable[h] == WRENCH_NULL_HASH )
+			{
+				continue;
+			}
+
+			int tries = (newMod == c_primeTable[c_primeTableCount - 1]) ? newMod : 3;
 			int newEntry = m_hashTable[h] % newMod;
 			for(;;)
 			{
@@ -10507,8 +10556,10 @@ tryAgain:
 				{
 					g_free( base );
 					++t;
-
-					assert( (unsigned int)newMod != 49157 );
+					if ( t == c_primeTableCount )
+					{
+						return WRENCH_NULL_HASH;
+					}
 
 					goto tryAgain;
 				}
@@ -10566,6 +10617,10 @@ tryAgain:
 		}
 
 		m_Vdata = newValues;
+		if ( hash != WRENCH_NULL_HASH )
+		{
+			++m_size;
+		}
 
 		return getIndexOfHit( hash, true );
 	}
@@ -11563,7 +11618,7 @@ WRValue* wr_callFunction( WRContext* context, WRFunction* function, const WRValu
 		
 		pc = context->stopLocation;
 
-		context->gc( stackTop + 1 );
+		context->gc( stackTop );
 
 		goto callFunction;
 	}
@@ -12228,6 +12283,7 @@ callFunction:
 			{
 				register0 = &(globalSpace + READ_8_FROM_PC(pc++))->deref();
 				register1 = stackTop++;
+				register1->init();
 				goto hashIndexJump;
 			}
 
@@ -12235,6 +12291,7 @@ callFunction:
 			{
 				register0 = &(frameBase + READ_8_FROM_PC(pc++))->deref();
 				register1 = stackTop++;
+				register1->init();
 				goto hashIndexJump;
 			}
 
@@ -12394,14 +12451,14 @@ compactLoadBZ8:
 			
 			CASE(IndexLiteral16):
 			{
-				stackTop->i = READ_16_FROM_PC(pc);
+				stackTop->i = (int32_t)(int16_t)READ_16_FROM_PC(pc);
 				pc += 2;
 				goto indexLiteral;
 			}
 
 			CASE(IndexLiteral8):
 			{
-				stackTop->i = READ_8_FROM_PC(pc++);
+				stackTop->i = (int32_t)(int8_t)READ_8_FROM_PC(pc++);
 indexLiteral:
 				stackTop->p2 = INIT_AS_INT;
 				register0 = stackTop - 1;
@@ -12412,7 +12469,7 @@ indexLiteral:
 			CASE(IndexLocalLiteral16):
 			{
 				register0 = frameBase + READ_8_FROM_PC(pc++);
-				(++stackTop)->i = READ_16_FROM_PC(pc);
+				(++stackTop)->i = (int32_t)(int16_t)READ_16_FROM_PC(pc);
 				pc += 2;
 #ifdef WRENCH_COMPACT
 				goto indexTempLiteralPostLoad;
@@ -12429,7 +12486,7 @@ indexLiteral:
 #ifdef WRENCH_COMPACT
 indexTempLiteral:
 #endif
-				(++stackTop)->i = READ_8_FROM_PC(pc++);
+				(++stackTop)->i = (int32_t)(int8_t)READ_8_FROM_PC(pc++);
 #ifdef WRENCH_COMPACT
 indexTempLiteralPostLoad:
 #endif
@@ -12442,7 +12499,7 @@ indexTempLiteralPostLoad:
 			CASE(IndexGlobalLiteral16):
 			{
 				register0 = globalSpace + READ_8_FROM_PC(pc++);
-				(++stackTop)->i = READ_16_FROM_PC(pc);
+				(++stackTop)->i = (int32_t)(int16_t)READ_16_FROM_PC(pc);
 				pc += 2;
 #ifdef WRENCH_COMPACT
 				goto indexTempLiteralPostLoad;
@@ -12460,7 +12517,7 @@ indexTempLiteralPostLoad:
 #ifdef WRENCH_COMPACT
 				goto indexTempLiteral;
 #else
-				(++stackTop)->i = READ_8_FROM_PC(pc++);
+				(++stackTop)->i = (int32_t)(int8_t)READ_8_FROM_PC(pc++);
 				stackTop->p2 = INIT_AS_INT;
 				wr_index[(WR_INT << 2) | register0->type](context, stackTop, register0, stackTop - 1);
 				CHECK_STACK;
@@ -14723,7 +14780,7 @@ void wr_destroyContextEx( WRContext* context )
 {
 	// g_free all memory allocations by forcing the gc to collect everything
 	context->globals = 0;
-	context->allocatedMemoryHint = (uint16_t)-1;
+	context->allocatedMemoryHint = (uint32_t)-1;
 	context->gc( 0 );
 
 	wr_freeGCChain( context->registry.m_nextGC );
@@ -15256,7 +15313,7 @@ char* WRValue::asString( char* string, unsigned int maxLen, unsigned int* strLen
 	}
 	else if ( xtype == WR_EX_ARRAY && va->m_type == SV_CHAR )
 	{
-		len = maxLen ? (maxLen > va->m_size ? va->m_size : maxLen) : va->m_size;
+		len = maxLen ? ((maxLen > va->m_size) ? va->m_size : maxLen - 1) : va->m_size;
 		memcpy( string, va->m_Cdata, len );
 		string[len] = 0;
 	}
@@ -16288,6 +16345,7 @@ bool wr_deserializeEx( WRValue& value, WRValueSerializer& serializer, WRContext*
 								return false;
 							}
 							value.va->m_hashTable[i] = value.va->m_Vdata[(i<<1)+1].getHash();
+							++value.va->m_size;
 						}
 					}
 					
@@ -19102,7 +19160,29 @@ void wr_valueToEx( const WRValue* ex, WRValue* value )
 	{
 		uint32_t s = DECODE_ARRAY_ELEMENT_FROM_P2(ex->p2);
 
-		if ( IS_ARRAY(ex->xtype) )
+		if ( IS_CONTAINER_MEMBER(ex->xtype) && IS_ARRAY(ex->r->xtype) )
+		{
+			WRGCObject* va = ex->r->va;
+			if ( s >= va->m_size )
+			{
+				if ( !wr_growValueArray(va, s) )
+				{
+					return;
+				}
+				va->m_creatorContext->allocatedMemoryHint += s * ((va->m_type == SV_CHAR) ? 1 : sizeof(WRValue));
+			}
+
+			if ( va->m_type == SV_CHAR )
+			{
+				va->m_Cdata[s] = value->ui;
+			}
+			else
+			{
+				WRValue* V = va->m_Vdata + s;
+				wr_assign[(V->type<<2)+value->type](V, value);
+			}
+		}
+		else if ( IS_ARRAY(ex->xtype) )
 		{
 			if ( s >= ex->va->m_size )
 			{
@@ -19417,7 +19497,9 @@ void FuncAssign_X_E( WRValue* to, WRValue* from, WRFuncIntCall intCall, WRFuncFl
 }
 void FuncAssign_E_R( WRValue* to, WRValue* from, WRFuncIntCall intCall, WRFuncFloatCall floatCall )
 {
-	wr_FuncAssign[(WR_EX<<2)|from->r->type](to, from->r, intCall, floatCall);
+	WRValue temp = *from->r;
+	wr_FuncAssign[(WR_EX<<2)|temp.type](to, &temp, intCall, floatCall);
+	*from = to->deref();
 }
 
 void FuncAssign_R_R( WRValue* to, WRValue* from, WRFuncIntCall intCall, WRFuncFloatCall floatCall )
@@ -19646,7 +19728,7 @@ void NAME##Assign_I_E( WRValue* to, WRValue* from )\
 	NAME##Assign[(WR_INT<<2)+V.type](to, &V);\
 	*from = *to;\
 }\
-void NAME##Assign_E_R( WRValue* to, WRValue* from ) { NAME##Assign[(WR_EX<<2)|from->r->type]( to, from->r ); }\
+void NAME##Assign_E_R( WRValue* to, WRValue* from ) { WRValue temp = *from->r; NAME##Assign[(WR_EX<<2)|temp.type]( to, &temp ); *from = to->deref(); }\
 void NAME##Assign_R_E( WRValue* to, WRValue* from ) { NAME##Assign[(to->r->type<<2)|WR_EX](to->r, from); }\
 void NAME##Assign_R_R( WRValue* to, WRValue* from ) { WRValue temp = *from->r; NAME##Assign[(to->r->type<<2)|temp.type](to->r, &temp); *from = *to->r; }\
 void NAME##Assign_R_I( WRValue* to, WRValue* from ) { NAME##Assign[(to->r->type<<2)|WR_INT](to->r, from); *from = *to->r; }\
@@ -19708,7 +19790,9 @@ void wr_SubtractAssign_F_E( WRValue* to, WRValue* from )
 }
 void wr_SubtractAssign_E_R( WRValue* to, WRValue* from )
 {
-	wr_SubtractAssign[(WR_EX<<2)|from->r->type]( to, from->r );
+	WRValue temp = *from->r;
+	wr_SubtractAssign[(WR_EX<<2)|temp.type]( to, &temp );
+	*from = to->deref();
 }
 void wr_SubtractAssign_R_E( WRValue* to, WRValue* from ) { wr_SubtractAssign[(to->r->type<<2)|WR_EX](to->r, from); *from = *to->r; } 
 void wr_SubtractAssign_R_R( WRValue* to, WRValue* from ) { WRValue temp = *from->r; wr_SubtractAssign[(to->r->type<<2)|temp.type](to->r, &temp); *from = *to->r; }
@@ -19768,7 +19852,9 @@ void wr_MultiplyAssign_F_E( WRValue* to, WRValue* from )
 }
 void wr_MultiplyAssign_E_R( WRValue* to, WRValue* from )
 {
-	wr_MultiplyAssign[(WR_EX<<2)|from->r->type]( to, from->r );
+	WRValue temp = *from->r;
+	wr_MultiplyAssign[(WR_EX<<2)|temp.type]( to, &temp );
+	*from = to->deref();
 }
 void wr_MultiplyAssign_R_E( WRValue* to, WRValue* from ) { wr_MultiplyAssign[(to->r->type<<2)|WR_EX](to->r, from); *from = *to->r; } 
 void wr_MultiplyAssign_R_R( WRValue* to, WRValue* from ) { WRValue temp = *from->r; wr_MultiplyAssign[(to->r->type<<2)|temp.type](to->r, &temp); *from = *to->r; }
@@ -19828,7 +19914,9 @@ void wr_DivideAssign_F_E( WRValue* to, WRValue* from )
 }
 void wr_DivideAssign_E_R( WRValue* to, WRValue* from )
 {
-	wr_DivideAssign[(WR_EX<<2)|from->r->type]( to, from->r );
+	WRValue temp = *from->r;
+	wr_DivideAssign[(WR_EX<<2)|temp.type]( to, &temp );
+	*from = to->deref();
 }
 void wr_DivideAssign_R_E( WRValue* to, WRValue* from ) { wr_DivideAssign[(to->r->type<<2)|WR_EX](to->r, from); *from = *to->r; } 
 void wr_DivideAssign_R_R( WRValue* to, WRValue* from ) { WRValue temp = *from->r; wr_DivideAssign[(to->r->type<<2)|temp.type](to->r, &temp); *from = *to->r; }
@@ -19969,7 +20057,9 @@ void wr_AddAssign_F_E( WRValue* to, WRValue* from )
 }
 void wr_AddAssign_E_R( WRValue* to, WRValue* from )
 {
-	wr_AddAssign[(WR_EX<<2)|from->r->type]( to, from->r );
+	WRValue temp = *from->r;
+	wr_AddAssign[(WR_EX<<2)|temp.type]( to, &temp );
+	*from = to->deref();
 }
 void wr_AddAssign_R_E( WRValue* to, WRValue* from ) { wr_AddAssign[(to->r->type<<2)|WR_EX](to->r, from); *from = *to->r; }
 void wr_AddAssign_R_R( WRValue* to, WRValue* from ) { WRValue temp = *from->r; wr_AddAssign[(to->r->type<<2)|temp.type](to->r, &temp); *from = *to->r; }
@@ -20307,7 +20397,7 @@ bool NAME##_R_F( WRValue* to, WRValue* from ) { return NAME[(to->r->type<<2)|WR_
 bool NAME##_I_R( WRValue* to, WRValue* from ) { return NAME[(WR_INT<<2)+from->r->type](to, from->r); }\
 bool NAME##_F_R( WRValue* to, WRValue* from ) { return NAME[(WR_FLOAT<<2)+from->r->type](to, from->r); }\
 bool NAME##_I_I( WRValue* to, WRValue* from ) { return to->i OPERATION from->i; }\
-bool NAME##_I_F( WRValue* to, WRValue* from ) { to->p2 = INIT_AS_FLOAT; return to->i OPERATION from->f; }\
+bool NAME##_I_F( WRValue* to, WRValue* from ) { return to->i OPERATION from->f; }\
 bool NAME##_F_I( WRValue* to, WRValue* from ) { return to->f OPERATION (float)from->i; }\
 bool NAME##_F_F( WRValue* to, WRValue* from ) { return to->f OPERATION from->f; }\
 WRReturnFunc NAME[16] = \
@@ -20368,7 +20458,7 @@ bool wr_CompareLT_R_F( WRValue* to, WRValue* from ) { return wr_CompareLT[(to->r
 bool wr_CompareLT_I_R( WRValue* to, WRValue* from ) { return wr_CompareLT[(WR_INT<<2)+from->r->type](to, from->r); }
 bool wr_CompareLT_F_R( WRValue* to, WRValue* from ) { return wr_CompareLT[(WR_FLOAT<<2)+from->r->type](to, from->r); }
 bool wr_CompareLT_I_I( WRValue* to, WRValue* from ) { return to->i < from->i; }
-bool wr_CompareLT_I_F( WRValue* to, WRValue* from ) { to->p2 = INIT_AS_FLOAT; return to->i < from->f; }
+bool wr_CompareLT_I_F( WRValue* to, WRValue* from ) { return to->i < from->f; }
 bool wr_CompareLT_F_I( WRValue* to, WRValue* from ) { return to->f < (float)from->i; }
 bool wr_CompareLT_F_F( WRValue* to, WRValue* from ) { return to->f < from->f; }
 WRReturnFunc wr_CompareLT[16] = 
@@ -20534,7 +20624,7 @@ void NAME##Assign_I_E( WRValue* to, WRValue* from )\
 	NAME##Assign[(WR_INT<<2)+V.type](to, &V);\
 	*from = *to;\
 }\
-void NAME##Assign_E_R( WRValue* to, WRValue* from ) { NAME##Assign[(WR_EX<<2)|from->r->type]( to, from->r ); }\
+void NAME##Assign_E_R( WRValue* to, WRValue* from ) { WRValue temp = *from->r; NAME##Assign[(WR_EX<<2)|temp.type]( to, &temp ); *from = to->deref(); }\
 void NAME##Assign_R_E( WRValue* to, WRValue* from ) { NAME##Assign[(to->r->type<<2)|WR_EX](to->r, from); }\
 void NAME##Assign_R_R( WRValue* to, WRValue* from ) { WRValue temp = *from->r; NAME##Assign[(to->r->type<<2)|temp.type](to->r, &temp); *from = *to->r; }\
 void NAME##Assign_R_I( WRValue* to, WRValue* from ) { NAME##Assign[(to->r->type<<2)|WR_INT](to->r, from); *from = *to->r; }\
@@ -20596,7 +20686,9 @@ void wr_SubtractAssign_F_E( WRValue* to, WRValue* from )
 }
 void wr_SubtractAssign_E_R( WRValue* to, WRValue* from )
 {
-	wr_SubtractAssign[(WR_EX<<2)|from->r->type]( to, from->r );
+	WRValue temp = *from->r;
+	wr_SubtractAssign[(WR_EX<<2)|temp.type]( to, &temp );
+	*from = to->deref();
 }
 void wr_SubtractAssign_R_E( WRValue* to, WRValue* from ) { wr_SubtractAssign[(to->r->type<<2)|WR_EX](to->r, from); *from = *to->r; } 
 void wr_SubtractAssign_R_R( WRValue* to, WRValue* from ) { WRValue temp = *from->r; wr_SubtractAssign[(to->r->type<<2)|temp.type](to->r, &temp); *from = *to->r; }
@@ -20656,7 +20748,9 @@ void wr_MultiplyAssign_F_E( WRValue* to, WRValue* from )
 }
 void wr_MultiplyAssign_E_R( WRValue* to, WRValue* from )
 {
-	wr_MultiplyAssign[(WR_EX<<2)|from->r->type]( to, from->r );
+	WRValue temp = *from->r;
+	wr_MultiplyAssign[(WR_EX<<2)|temp.type]( to, &temp );
+	*from = to->deref();
 }
 void wr_MultiplyAssign_R_E( WRValue* to, WRValue* from ) { wr_MultiplyAssign[(to->r->type<<2)|WR_EX](to->r, from); *from = *to->r; } 
 void wr_MultiplyAssign_R_R( WRValue* to, WRValue* from ) { WRValue temp = *from->r; wr_MultiplyAssign[(to->r->type<<2)|temp.type](to->r, &temp); *from = *to->r; }
@@ -20716,7 +20810,9 @@ void wr_DivideAssign_F_E( WRValue* to, WRValue* from )
 }
 void wr_DivideAssign_E_R( WRValue* to, WRValue* from )
 {
-	wr_DivideAssign[(WR_EX<<2)|from->r->type]( to, from->r );
+	WRValue temp = *from->r;
+	wr_DivideAssign[(WR_EX<<2)|temp.type]( to, &temp );
+	*from = to->deref();
 }
 void wr_DivideAssign_R_E( WRValue* to, WRValue* from ) { wr_DivideAssign[(to->r->type<<2)|WR_EX](to->r, from); *from = *to->r; } 
 void wr_DivideAssign_R_R( WRValue* to, WRValue* from ) { WRValue temp = *from->r; wr_DivideAssign[(to->r->type<<2)|temp.type](to->r, &temp); *from = *to->r; }
@@ -20857,7 +20953,9 @@ void wr_AddAssign_F_E( WRValue* to, WRValue* from )
 }
 void wr_AddAssign_E_R( WRValue* to, WRValue* from )
 {
-	wr_AddAssign[(WR_EX<<2)|from->r->type]( to, from->r );
+	WRValue temp = *from->r;
+	wr_AddAssign[(WR_EX<<2)|temp.type]( to, &temp );
+	*from = to->deref();
 }
 void wr_AddAssign_R_E( WRValue* to, WRValue* from ) { wr_AddAssign[(to->r->type<<2)|WR_EX](to->r, from); *from = *to->r; }
 void wr_AddAssign_R_R( WRValue* to, WRValue* from ) { WRValue temp = *from->r; wr_AddAssign[(to->r->type<<2)|temp.type](to->r, &temp); *from = *to->r; }
@@ -21195,7 +21293,7 @@ bool NAME##_R_F( WRValue* to, WRValue* from ) { return NAME[(to->r->type<<2)|WR_
 bool NAME##_I_R( WRValue* to, WRValue* from ) { return NAME[(WR_INT<<2)+from->r->type](to, from->r); }\
 bool NAME##_F_R( WRValue* to, WRValue* from ) { return NAME[(WR_FLOAT<<2)+from->r->type](to, from->r); }\
 bool NAME##_I_I( WRValue* to, WRValue* from ) { return to->i OPERATION from->i; }\
-bool NAME##_I_F( WRValue* to, WRValue* from ) { to->p2 = INIT_AS_FLOAT; return to->i OPERATION from->d; }\
+bool NAME##_I_F( WRValue* to, WRValue* from ) { return to->i OPERATION from->d; }\
 bool NAME##_F_I( WRValue* to, WRValue* from ) { return to->d OPERATION (double)from->i; }\
 bool NAME##_F_F( WRValue* to, WRValue* from ) { return to->d OPERATION from->d; }\
 WRReturnFunc NAME[16] = \
@@ -21256,7 +21354,7 @@ bool wr_CompareLT_R_F( WRValue* to, WRValue* from ) { return wr_CompareLT[(to->r
 bool wr_CompareLT_I_R( WRValue* to, WRValue* from ) { return wr_CompareLT[(WR_INT<<2)+from->r->type](to, from->r); }
 bool wr_CompareLT_F_R( WRValue* to, WRValue* from ) { return wr_CompareLT[(WR_FLOAT<<2)+from->r->type](to, from->r); }
 bool wr_CompareLT_I_I( WRValue* to, WRValue* from ) { return to->i < from->i; }
-bool wr_CompareLT_I_F( WRValue* to, WRValue* from ) { to->p2 = INIT_AS_FLOAT; return to->i < from->d; }
+bool wr_CompareLT_I_F( WRValue* to, WRValue* from ) { return to->i < from->d; }
 bool wr_CompareLT_F_I( WRValue* to, WRValue* from ) { return to->d < (double)from->i; }
 bool wr_CompareLT_F_F( WRValue* to, WRValue* from ) { return to->d < from->d; }
 WRReturnFunc wr_CompareLT[16] = 
@@ -21459,6 +21557,12 @@ void wr_doIndexHash( WRValue* index, WRValue* value, WRValue* target )
 //------------------------------------------------------------------------------
 void doIndex_I_X( WRContext* c, WRValue* index, WRValue* value, WRValue* target )
 {
+	if ( index->i < 0 )
+	{
+		target->init();
+		return;
+	}
+
 	// all we know is the value is not an array, so make it one
 	value->va = c->getSVA( index->ui + 1, SV_VALUE, true );
 #ifdef WRENCH_HANDLE_MALLOC_FAIL
@@ -21478,6 +21582,12 @@ void doIndex_I_E( WRContext* c, WRValue* index, WRValue* value, WRValue* target 
 {
 	if ( IS_CONTAINER_MEMBER(value->xtype) && IS_RAW_ARRAY(value->r->xtype) )
 	{
+		if ( index->i < 0 )
+		{
+			target->init();
+			return;
+		}
+
 		unsigned int s = DECODE_ARRAY_ELEMENT_FROM_P2(value->r->p2);
 
 		target->p2 = INIT_AS_INT;
@@ -21490,6 +21600,12 @@ void doIndex_I_E( WRContext* c, WRValue* index, WRValue* value, WRValue* target 
 		if (EXPECTS_HASH_INDEX(value->xtype))
 		{
 			wr_doIndexHash( index, value, target );
+			return;
+		}
+
+		if ( index->i < 0 )
+		{
+			target->init();
 			return;
 		}
 
@@ -21601,7 +21717,13 @@ void doIndex_E_E( WRContext* c, WRValue* index, WRValue* value, WRValue* target 
 }
 
 
-void doVoidIndexFunc( WRContext* c, WRValue* index, WRValue* value, WRValue* target ) {}
+void doIndex_F_X( WRContext* c, WRValue* index, WRValue* value, WRValue* target )
+{
+	WRValue intIndex;
+	intIndex.init( index->asInt() );
+	WRValue* dereferencedValue = &value->deref();
+	wr_index[(WR_INT<<2)|dereferencedValue->type]( c, &intIndex, dereferencedValue, target );
+}
 
 void doIndex_R_R( WRContext* c, WRValue* index, WRValue* value, WRValue* target ) { wr_index[(index->r->type<<2)|value->r->type](c, index->r, value->r, target); }
 
@@ -21613,7 +21735,7 @@ void doIndex_R_X( WRContext* c, WRValue* index, WRValue* value, WRValue* target 
 WRStateFunc wr_index[16] = 
 {
 	doIndex_I_X,     doIndex_I_X,     doIndex_X_R,     doIndex_I_E,
-	doVoidIndexFunc, doVoidIndexFunc, doVoidIndexFunc, doVoidIndexFunc,
+	doIndex_F_X,     doIndex_F_X,     doIndex_F_X,     doIndex_F_X,
 	doIndex_R_X,     doIndex_R_X,     doIndex_R_R,     doIndex_R_X, 
 	doIndex_E_I,     doIndex_E_I,     doIndex_X_R,     doIndex_E_E,
 };
@@ -21630,7 +21752,7 @@ void doIndex_E_R( WRContext* c, WRValue* index, WRValue* value, WRValue* target 
 WRStateFunc wr_index[16] = 
 {
 	doIndex_I_X,     doIndex_I_X,     doIndex_I_R,     doIndex_I_E,
-	doVoidIndexFunc, doVoidIndexFunc, doVoidIndexFunc, doVoidIndexFunc,
+	doIndex_F_X,     doIndex_F_X,     doIndex_F_X,     doIndex_F_X,
 	doIndex_R_I,     doIndex_R_F,     doIndex_R_R,     doIndex_R_E, 
 	doIndex_E_I,     doIndex_E_I,     doIndex_E_R,     doIndex_E_E,
 };
@@ -24672,11 +24794,16 @@ void wr_mboxRead( WRValue* stackTop, const int argn, WRContext* c )
 		WRValue* args = stackTop - argn;
 		int clear = (argn > 1) ? args[1].asInt() : 0;
 
-		WRValue* msg = c->w->globalRegistry.exists( args[0].getHash(), clear != 0 );
+		uint32_t hash = args[0].getHash();
+		WRValue* msg = c->w->globalRegistry.exists( hash, false );
 
 		if ( msg )
 		{
 			*stackTop = *msg;
+			if ( clear )
+			{
+				c->w->globalRegistry.exists( hash, true );
+			}
 			return;
 		}
 	}

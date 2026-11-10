@@ -269,6 +269,7 @@ bool wr_deserializeEx( WRValue& value, WRValueSerializer& serializer, WRContext*
 								return false;
 							}
 							value.va->m_hashTable[i] = value.va->m_Vdata[(i<<1)+1].getHash();
+							++value.va->m_size;
 						}
 					}
 					

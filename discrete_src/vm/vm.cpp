@@ -765,7 +765,7 @@ WRValue* wr_callFunction( WRContext* context, WRFunction* function, const WRValu
 		
 		pc = context->stopLocation;
 
-		context->gc( stackTop + 1 );
+		context->gc( stackTop );
 
 		goto callFunction;
 	}
@@ -1430,6 +1430,7 @@ callFunction:
 			{
 				register0 = &(globalSpace + READ_8_FROM_PC(pc++))->deref();
 				register1 = stackTop++;
+				register1->init();
 				goto hashIndexJump;
 			}
 
@@ -1437,6 +1438,7 @@ callFunction:
 			{
 				register0 = &(frameBase + READ_8_FROM_PC(pc++))->deref();
 				register1 = stackTop++;
+				register1->init();
 				goto hashIndexJump;
 			}
 
@@ -1596,14 +1598,14 @@ compactLoadBZ8:
 			
 			CASE(IndexLiteral16):
 			{
-				stackTop->i = READ_16_FROM_PC(pc);
+				stackTop->i = (int32_t)(int16_t)READ_16_FROM_PC(pc);
 				pc += 2;
 				goto indexLiteral;
 			}
 
 			CASE(IndexLiteral8):
 			{
-				stackTop->i = READ_8_FROM_PC(pc++);
+				stackTop->i = (int32_t)(int8_t)READ_8_FROM_PC(pc++);
 indexLiteral:
 				stackTop->p2 = INIT_AS_INT;
 				register0 = stackTop - 1;
@@ -1614,7 +1616,7 @@ indexLiteral:
 			CASE(IndexLocalLiteral16):
 			{
 				register0 = frameBase + READ_8_FROM_PC(pc++);
-				(++stackTop)->i = READ_16_FROM_PC(pc);
+				(++stackTop)->i = (int32_t)(int16_t)READ_16_FROM_PC(pc);
 				pc += 2;
 #ifdef WRENCH_COMPACT
 				goto indexTempLiteralPostLoad;
@@ -1631,7 +1633,7 @@ indexLiteral:
 #ifdef WRENCH_COMPACT
 indexTempLiteral:
 #endif
-				(++stackTop)->i = READ_8_FROM_PC(pc++);
+				(++stackTop)->i = (int32_t)(int8_t)READ_8_FROM_PC(pc++);
 #ifdef WRENCH_COMPACT
 indexTempLiteralPostLoad:
 #endif
@@ -1644,7 +1646,7 @@ indexTempLiteralPostLoad:
 			CASE(IndexGlobalLiteral16):
 			{
 				register0 = globalSpace + READ_8_FROM_PC(pc++);
-				(++stackTop)->i = READ_16_FROM_PC(pc);
+				(++stackTop)->i = (int32_t)(int16_t)READ_16_FROM_PC(pc);
 				pc += 2;
 #ifdef WRENCH_COMPACT
 				goto indexTempLiteralPostLoad;
@@ -1662,7 +1664,7 @@ indexTempLiteralPostLoad:
 #ifdef WRENCH_COMPACT
 				goto indexTempLiteral;
 #else
-				(++stackTop)->i = READ_8_FROM_PC(pc++);
+				(++stackTop)->i = (int32_t)(int8_t)READ_8_FROM_PC(pc++);
 				stackTop->p2 = INIT_AS_INT;
 				wr_index[(WR_INT << 2) | register0->type](context, stackTop, register0, stackTop - 1);
 				CHECK_STACK;

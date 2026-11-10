@@ -95,6 +95,12 @@ void wr_doIndexHash( WRValue* index, WRValue* value, WRValue* target )
 //------------------------------------------------------------------------------
 void doIndex_I_X( WRContext* c, WRValue* index, WRValue* value, WRValue* target )
 {
+	if ( index->i < 0 )
+	{
+		target->init();
+		return;
+	}
+
 	// all we know is the value is not an array, so make it one
 	value->va = c->getSVA( index->ui + 1, SV_VALUE, true );
 #ifdef WRENCH_HANDLE_MALLOC_FAIL
@@ -114,6 +120,12 @@ void doIndex_I_E( WRContext* c, WRValue* index, WRValue* value, WRValue* target 
 {
 	if ( IS_CONTAINER_MEMBER(value->xtype) && IS_RAW_ARRAY(value->r->xtype) )
 	{
+		if ( index->i < 0 )
+		{
+			target->init();
+			return;
+		}
+
 		unsigned int s = DECODE_ARRAY_ELEMENT_FROM_P2(value->r->p2);
 
 		target->p2 = INIT_AS_INT;
@@ -126,6 +138,12 @@ void doIndex_I_E( WRContext* c, WRValue* index, WRValue* value, WRValue* target 
 		if (EXPECTS_HASH_INDEX(value->xtype))
 		{
 			wr_doIndexHash( index, value, target );
+			return;
+		}
+
+		if ( index->i < 0 )
+		{
+			target->init();
 			return;
 		}
 
@@ -237,7 +255,13 @@ void doIndex_E_E( WRContext* c, WRValue* index, WRValue* value, WRValue* target 
 }
 
 
-void doVoidIndexFunc( WRContext* c, WRValue* index, WRValue* value, WRValue* target ) {}
+void doIndex_F_X( WRContext* c, WRValue* index, WRValue* value, WRValue* target )
+{
+	WRValue intIndex;
+	intIndex.init( index->asInt() );
+	WRValue* dereferencedValue = &value->deref();
+	wr_index[(WR_INT<<2)|dereferencedValue->type]( c, &intIndex, dereferencedValue, target );
+}
 
 void doIndex_R_R( WRContext* c, WRValue* index, WRValue* value, WRValue* target ) { wr_index[(index->r->type<<2)|value->r->type](c, index->r, value->r, target); }
 
@@ -249,7 +273,7 @@ void doIndex_R_X( WRContext* c, WRValue* index, WRValue* value, WRValue* target 
 WRStateFunc wr_index[16] = 
 {
 	doIndex_I_X,     doIndex_I_X,     doIndex_X_R,     doIndex_I_E,
-	doVoidIndexFunc, doVoidIndexFunc, doVoidIndexFunc, doVoidIndexFunc,
+	doIndex_F_X,     doIndex_F_X,     doIndex_F_X,     doIndex_F_X,
 	doIndex_R_X,     doIndex_R_X,     doIndex_R_R,     doIndex_R_X, 
 	doIndex_E_I,     doIndex_E_I,     doIndex_X_R,     doIndex_E_E,
 };
@@ -266,7 +290,7 @@ void doIndex_E_R( WRContext* c, WRValue* index, WRValue* value, WRValue* target 
 WRStateFunc wr_index[16] = 
 {
 	doIndex_I_X,     doIndex_I_X,     doIndex_I_R,     doIndex_I_E,
-	doVoidIndexFunc, doVoidIndexFunc, doVoidIndexFunc, doVoidIndexFunc,
+	doIndex_F_X,     doIndex_F_X,     doIndex_F_X,     doIndex_F_X,
 	doIndex_R_I,     doIndex_R_F,     doIndex_R_R,     doIndex_R_E, 
 	doIndex_E_I,     doIndex_E_I,     doIndex_E_R,     doIndex_E_E,
 };

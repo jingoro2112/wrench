@@ -1,3 +1,11 @@
+8.0.1 ----------------------------------------------------------------------------------
+- fixed integer/float comparisons so comparing an integer variable does not alter its value
+- fixed compound assignments on container elements so the right-hand operand is not overwritten
+- fixed garbage-collector root bounds and temporary-slot initialization during calls and indexed lookups
+- fixed hash-table removal, missing-key reads, collision handling, growth accounting, and size-limit behavior
+- fixed floating-point array indexes, negative-index growth, string element writes, and bounded string termination
+- fixed context cleanup for large GC hints and added regression coverage for these runtime, container, and memory-safety cases
+
 8.0.0 ----------------------------------------------------------------------------------
 - Major version change required to add 3 new opcodes:
     O_LiteralDouble

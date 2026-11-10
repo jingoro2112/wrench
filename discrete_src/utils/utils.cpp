@@ -521,7 +521,7 @@ void wr_destroyContextEx( WRContext* context )
 {
 	// g_free all memory allocations by forcing the gc to collect everything
 	context->globals = 0;
-	context->allocatedMemoryHint = (uint16_t)-1;
+	context->allocatedMemoryHint = (uint32_t)-1;
 	context->gc( 0 );
 
 	wr_freeGCChain( context->registry.m_nextGC );
@@ -1054,7 +1054,7 @@ char* WRValue::asString( char* string, unsigned int maxLen, unsigned int* strLen
 	}
 	else if ( xtype == WR_EX_ARRAY && va->m_type == SV_CHAR )
 	{
-		len = maxLen ? (maxLen > va->m_size ? va->m_size : maxLen) : va->m_size;
+		len = maxLen ? ((maxLen > va->m_size) ? va->m_size : maxLen - 1) : va->m_size;
 		memcpy( string, va->m_Cdata, len );
 		string[len] = 0;
 	}

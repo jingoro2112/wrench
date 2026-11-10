@@ -52,8 +52,11 @@ const uint16_t c_primeTable[] =
 	6151,
 	12289,
 	24593,
-	49157
+	49157,
+	0
 };
+
+const int c_primeTableCount = (sizeof(c_primeTable) / sizeof(c_primeTable[0])) - 1;
 /*
 98317,
 196613, // use java
@@ -268,15 +271,17 @@ template <class T> class WRHashTable
 public:
 	WRHashTable( unsigned int sizeHint =0 )
 	{
-		for( uint16_t i=0; c_primeTable[i]; ++i )
+		m_list = 0;
+		m_mod = (int)c_primeTable[c_primeTableCount - 1];
+		for( int i=0; i<c_primeTableCount; ++i )
 		{
 			if ( sizeHint < c_primeTable[i] )
 			{
 				m_mod = (int)c_primeTable[i];
-				m_list = newArray( m_mod );
 				break;
 			}
 		}
+		m_list = newArray( m_mod );
 	}
 	~WRHashTable() { deleteArray( m_list, m_mod ); }
 
@@ -362,7 +367,7 @@ public:
 		unsigned int newMod = m_mod;
 		for(;;)
 		{
-			for( int t=0; c_primeTable[t]; ++t )
+			for( int t=0; t<c_primeTableCount; ++t )
 			{
 				if ( c_primeTable[t] == newMod )
 				{

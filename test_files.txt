@@ -28,3 +28,4 @@ tests/026_yield_state.c
 tests/027_arithmetic_corners.c
 tests/028_ternary.c
 tests/029_double.c
+tests/030_review_regressions.c
